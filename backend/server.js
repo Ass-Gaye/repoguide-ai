@@ -483,20 +483,41 @@ async function buildRepositoryAIContext(repositoryId) {
   // Get directories from the repository tree (which has type annotations).
   const directories = session.tree.filter((item) => item.type === "directory");
 
+  // GitHub ZIPs wrap everything in one folder (e.g. "clsx-master/").
+  // If every file sits inside the same single top-level folder, treat that
+  // folder as the repository root. Otherwise the root is the ZIP root.
+  const firstSegments = new Set(
+    files.map((f) => (f.path.includes("/") ? f.path.split("/")[0] : null))
+  );
+  const wrapperPrefix =
+    files.length > 0 && firstSegments.size === 1 && !firstSegments.has(null)
+      ? `${[...firstSegments][0]}/`
+      : "";
+
+  // True when a path sits directly in the (possibly wrapped) root.
+  const isAtRoot = (itemPath) =>
+    itemPath.startsWith(wrapperPrefix) &&
+    !itemPath.slice(wrapperPrefix.length).includes("/");
+
+  // Shortest path first, so a sub-folder README never wins.
+  const byPathLength = (a, b) => a.path.length - b.path.length;
+
   // Detect README (prefer root-level, then any level).
   let readmeFile = null;
   let readmeContent = null;
 
-  const rootReadmes = files.filter(
-    (f) => isReadmeFile(f.path) && !f.path.includes("/")
-  );
+  const rootReadmes = files
+    .filter((f) => isReadmeFile(f.path) && isAtRoot(f.path))
+    .sort(byPathLength);
   if (rootReadmes.length > 0) {
     readmeFile = rootReadmes[0];
     readmeContent = await readRepositoryFileContent(session, readmeFile.path);
   }
 
   if (!readmeFile) {
-    const anyReadmes = files.filter((f) => isReadmeFile(f.path));
+    const anyReadmes = files
+      .filter((f) => isReadmeFile(f.path))
+      .sort(byPathLength);
     if (anyReadmes.length > 0) {
       readmeFile = anyReadmes[0];
       readmeContent = await readRepositoryFileContent(session, readmeFile.path);
@@ -534,21 +555,21 @@ async function buildRepositoryAIContext(repositoryId) {
 
   // Build a structural summary: top-level directories and key files.
   const topLevelDirs = directories
-    .filter((d) => !d.path.includes("/"))
+    .filter((d) => isAtRoot(d.path))
     .map((d) => d.name);
 
   const topLevelFiles = files
-    .filter((f) => !f.path.includes("/"))
+    .filter((f) => isAtRoot(f.path))
     .map((f) => ({ name: f.name, path: f.path, size: f.size }));
 
   const sourceDirectories = directories
-    .filter((d) => !d.path.includes("/"))
+    .filter((d) => isAtRoot(d.path))
     .map((d) => d.name);
 
   // Source files at root level (non-manifest, non-config, non-readme).
   const sourceFiles = files.filter(
     (f) =>
-      !f.path.includes("/") &&
+      isAtRoot(f.path) &&
       !isReadmeFile(f.path) &&
       !isManifestFile(f.path) &&
       !isConfigFile(f.path) &&
